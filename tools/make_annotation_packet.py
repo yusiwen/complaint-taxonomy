@@ -248,25 +248,28 @@ uv run python tools/kappa.py --a annotation/ann_A.jsonl --b annotation/ann_B.jso
 输出：总体 kappa、原始一致率、每类 kappa、以及最大的分歧格（A 判什么 → B 判什么），
 分歧格子就是下一次改 codebook 的清单。
 
-## 推荐：用服务器开标（不用传文件）
+## 推荐：用服务器开标
 
 ```bash
-uv run python tools/annotate_server.py --packet annotation --out annotations \
+uv run python tools/annotate_server.py --packet annotation \
     --annotator A --annotator B --port 8787
 ```
 
-启动后会打印两条链接，各给一个人。每选一次就直接追加进
-`annotations/ann_<谁>.jsonl` 并 fsync，**不需要导出、不需要互相传文件**；右上角的
-`已保存 n/150` 就是服务器上的真实进度。
+打印两条链接，各给一个人。**服务器不保存任何答案**：数据写在各自的浏览器里，右上角
+显示 `已保存在本机 n/150`。标完点「导出 JSONL」下载（或「复制 JSONL」直接粘到聊天窗口），
+把文件发回给组织者。
 
-- **两个人互相看不到**：链接里的 token 决定身份，页面里只装这个人的答案；没有
-  任何路由能列出别人的答案。
-- **断网不丢**：POST 失败的答案会在浏览器里暂存，恢复后自动重试。
-- **/admin 只看进度不看标签**：连管理员也看不到别人的答案内容，否则分歧会先被
-  "讨论"掉，kappa 就没意义了。
+- **两个人互相看不到**：链接里的 token 决定身份；两个人本来就各存各的浏览器，
+  再加上身份固定，就不会共用同一个存储键。
+- **换浏览器 / 清缓存 = 丢掉进度**。这是"服务端不落数据"的代价，所以导出闸门
+  （未标完不许导出）才这么硬。
+- **`/admin` 只看"链接有没有被打开"**，没有进度也没有标签——服务器上根本没有这些。
 
-静态 HTML（`annotate_pilot.html` / `annotate_main.html`）仍然保留，用于没有网络、
-或只想自己先试一遍 codebook 的场景。
+公网部署时在反代上做 TLS + 登录墙；若反代能注入身份头（Authelia / oauth2-proxy），
+用 `--trust-remote-user --host 127.0.0.1`，URL 里就不含任何密钥。
+
+静态 HTML（`annotate_pilot.html` / `annotate_main.html`）同样可用，区别只是它需要
+双击打开、不能共享链接。
 
 ## 生成物 vs 人工成果（落盘约定）
 
@@ -277,7 +280,7 @@ uv run python tools/annotate_server.py --packet annotation --out annotations \
 **`annotations/` —— 人工成果，要进 git**：填好的 `pilot_A/B.jsonl`、`ann_A/B.jsonl`、
 `kappa_*.txt`。不可重建，是 kappa 结论与 codebook 改动的原始证据。
 
-导出后的落法：
+标注员发回文件后：
 
 ```bash
 mkdir -p annotations

@@ -114,7 +114,7 @@ numbered gate — their checks are in the *Verified by* column below.
 | S2 | name | cluster samples → classes with definitions | `tools/name_clusters.py` | `--check` validates every entry and exits non-zero if any field is missing or empty (current codebook: 16/16 pass) |
 | S3 | merge | several taxonomies → one codebook | `tools/merge_taxonomies.py`, `tools/make_codebook.py` | every class belongs to the *same axis*; near-duplicates merged by definition similarity |
 | S4 | translate | codebook → codebook with `*_en` | `tools/translate_codebook.py` | 4 of 16 machine labels were wrong and were corrected by hand — treat output as a draft |
-| S5 | annotate | codebook + items → two jsonl files | `tools/annotate_server.py`, `tools/annotation_page.py` | **Cohen's kappa** on 100–200 shared items, plus the disagreement pairs |
+| S5 | annotate | codebook + items → two jsonl files, exported by the annotators | `tools/annotate_server.py`, `tools/annotation_page.py` | **Cohen's kappa** on 100–200 shared items, plus the disagreement pairs |
 | S6 | production | labels → classifier → per-item decision | `tools/train_classifier.py`, `tools/route_unknown.py` | **accuracy on held-out items**, and the coverage/accuracy trade-off curve for routing |
 
 Inside S1 the sentence pipeline has sixteen sub-stages, each of which exists because
@@ -157,7 +157,7 @@ command, or that carries corpus text, does not get committed.**
 | `data/public/` | generated corpus | no | one command rebuilds it, and it is megabytes of customer text |
 | `out/` | run artefacts | no | centroids, clusters, models — reproducible from a seed |
 | `annotation/` | generated packet | no | items, blank sheets, HTML; rebuilt from the codebook |
-| `annotations/` | **human labour** | yes | filled-in answers cannot be rebuilt, and they are the evidence behind every kappa claim |
+| `annotations/` | **human labour** | yes | filled-in answers cannot be rebuilt, and they are the evidence behind every kappa claim. They arrive as files the annotators export from their own browser — the process that served the pages holds no answer at all |
 
 The split that took two iterations to get right: the *packet* is generated and ignored,
 but the *answers* are not. They live in a separate directory (`annotations/`, plural) for

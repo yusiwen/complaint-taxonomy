@@ -155,6 +155,7 @@ TEMPLATE = """<!DOCTYPE html>
   <div id="warn" class="warnbox"></div>
   <div class="row" style="margin-top:12px">
     <button class="primary" id="dl"></button>
+    <button id="copy"></button>
     <button id="fillun" style="display:none"></button>
     <button id="jump" style="display:none"></button>
     <button id="close"></button>
@@ -178,11 +179,7 @@ const UNKNOWN = "UNKNOWN";
 // "server" = answers are POSTed to tools/annotate_server.py, which writes them to
 // disk; export downloads what the server actually holds, so the file on disk and
 // the file the annotator takes away cannot diverge.
-const MODE = "@@MODE@@";
 const WHO = @@WHO@@;   // render() passes a JSON string, so no quotes here
-const ANSWERS = @@ANSWERS@@;
-const POST_URL = "@@POST_URL@@";
-const EXPORT_URL = "@@EXPORT_URL@@";
 
 const I18N = {
   zh: {
@@ -199,11 +196,9 @@ const I18N = {
     prev: "← 上一条",
     next: "下一条 →",
     firstun: "跳到下一条未标",
-    whoFixed: "身份由访问链接决定，不能改",
     blind: "只用这份 codebook 判断，参考真值或互相商量都会让 kappa 失去意义。"
-         + (MODE === "server"
-            ? "每选一次就直接写进服务器上的文件，不需要手动保存。"
-            : "进度自动保存在本机浏览器。")
+         + "答案只存在这个浏览器里，服务器不保存任何副本——标完必须导出，"
+         + "换浏览器/清缓存都会丢。"
          + "快捷键：↑↓ 切换条目，Alt+←/→ 同，Enter 下一条。",
     cbTitle: "CODEBOOK（" + CODEBOOK.length + " 类）",
     filter: "过滤类别…",
@@ -220,15 +215,19 @@ const I18N = {
     jump: "跳到第一条未标",
     close: "关闭",
     pv: "JSONL 预览（文件名 ",
-    canon: "导出用的是中文类别名，与 codebook 一致。",
+    canon: "导出用的是中文类别名，与 codebook 一致。标完把文件发给组织者，"
+         + "服务器上没有副本。",
     warnUnlabelled: "还有 N 条未标。未标的条目两边都会写 null，kappa 会把它当成“一致”"
                   + "从而虚高——先标完，或者显式把它们标成 UNKNOWN。",
     warnUnknown: "UNKNOWN 占已标的 X%。弃权是合法答案，但两人都大量弃权同样会把 kappa "
                + "推高——确认这是你想表达的意思。",
     allDone: "全部已标，UNKNOWN 占比 X%，可以导出。",
-    synced: "已保存",
-    syncReady: "已连服务器",
-    saveFailed: "保存失败，已本地缓存",
+    savedLocal: "已保存在本机",
+    storageFull: "浏览器存储写入失败",
+    whoFixed: "身份由访问链接决定，不能改",
+    copy: "复制 JSONL",
+    copyManual: "已选中，请按 Ctrl-C",
+    copied: "已复制",
     includes: "包含",
     boundary: "边界",
     counterexample: "反例",
@@ -247,12 +246,10 @@ const I18N = {
     prev: "← Previous",
     next: "Next →",
     firstun: "Jump to next unlabelled",
-    whoFixed: "your identity comes from the link you opened",
     blind: "Judge from this codebook only. Checking the ground truth, or discussing with "
          + "the other annotator, makes the kappa meaningless. "
-         + (MODE === "server"
-            ? "Every pick is written straight to the file on the server."
-            : "Progress is saved in this browser.")
+         + "Answers live only in this browser; the server keeps no copy, so export "
+         + "when you finish — a different browser or a cleared cache loses them."
          + " Keys: Up/Down or Alt+Left/Right to move, Enter for the next item.",
     cbTitle: "CODEBOOK (" + CODEBOOK.length + " classes)",
     filter: "Filter classes…",
@@ -269,7 +266,8 @@ const I18N = {
     jump: "Jump to first unlabelled",
     close: "Close",
     pv: "JSONL preview (file ",
-    canon: "The export carries the canonical Chinese labels.",
+    canon: "The export carries the canonical Chinese labels. Send the file back "
+        + "to whoever runs the kappa — the server holds no copy.",
     warnUnlabelled: "N items are still unlabelled. A blank is written as null on both "
                   + "sides and the kappa would count it as agreement, inflating the number"
                   + " — finish them, or mark them UNKNOWN explicitly.",
@@ -277,9 +275,12 @@ const I18N = {
                + "annotators abstaining a lot also pushes kappa up — confirm this is what "
                + "you mean.",
     allDone: "Everything is labelled, UNKNOWN at X%. Ready to export.",
-    synced: "saved",
-    syncReady: "server connected",
-    saveFailed: "save failed, cached locally",
+    savedLocal: "saved in this browser",
+    storageFull: "browser storage refused the write",
+    whoFixed: "your identity comes from the link you opened",
+    copy: "Copy JSONL",
+    copyManual: "selected — press Ctrl-C",
+    copied: "copied",
     includes: "Includes",
     boundary: "Boundary",
     counterexample: "Not this",
@@ -296,23 +297,14 @@ const withPct = (k, p) => t(k).replace("X", p);
 
 function who() { return (($("who").value || "anon").trim() || "anon"); }
 function key() { return "complaint-taxonomy:" + SET_ZH + ":" + who(); }
-function pendKey() { return "ct-pending:" + SET_ZH + ":" + who(); }
 
 function load() {
   try {
     const raw = localStorage.getItem(key());
-    // server mode: the server's copy is authoritative, local storage is only a
-    // buffer for answers whose POST failed
-    if (raw && MODE !== "server") Object.assign(state, JSON.parse(raw));
+    if (raw) Object.assign(state, JSON.parse(raw));
   } catch (e) { console.warn("state load failed", e); }
-  if (MODE === "server") Object.assign(state, ANSWERS || {});
 }
 
-function pendingAll() {
-  try { return JSON.parse(localStorage.getItem(pendKey()) || "{}"); }
-  catch (e) { return {}; }
-}
-function setPending(m) { localStorage.setItem(pendKey(), JSON.stringify(m)); }
 function syncLabel(txt, cls) {
   const el = $("sync");
   if (!el) return;
@@ -320,49 +312,21 @@ function syncLabel(txt, cls) {
   el.className = "chip " + (cls || "");
 }
 
-// Save the given ids. In static mode this is a localStorage write; in server mode
-// it POSTs, and an entry whose POST fails is remembered and retried, because an
-// answer that silently never reached the disk is the one failure this page cannot
-// tolerate.
-async function save(ids) {
-  if (MODE !== "server") {
-    localStorage.setItem(key(), JSON.stringify(state));
-    return;
-  }
-  const answers = ids.map((id) => ({
-    id: id,
-    primary: (state[id] || {}).primary || null,
-    note: (state[id] || {}).note || "",
-  }));
+// Answers live in this browser and nowhere else: the server that served this page
+// stores nothing, so there is no copy to lose or to clean up — and also nothing to
+// fall back on. That trade is why the export gate below refuses to hand over a file
+// with blanks in it.
+function save() {
   try {
-    const r = await fetch(POST_URL, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answers: answers }),
-    });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
-    const p = pendingAll();
-    for (const a of answers) delete p[a.id];
-    setPending(p);
-    syncLabel(t("synced") + " " + j.labelled + "/" + j.total, "ok");
+    localStorage.setItem(key(), JSON.stringify(state));
+    syncLabel(t("savedLocal") + " " + doneCount() + "/" + ITEMS.length, "ok");
   } catch (e) {
-    const p = pendingAll();
-    for (const a of answers) p[a.id] = a;
-    setPending(p);
-    syncLabel(t("saveFailed"), "warn");
+    syncLabel(t("storageFull"), "warn");
   }
 }
 
-function flushPending() {
-  const p = pendingAll();
-  const ids = Object.keys(p);
-  if (!ids.length) return;
-  for (const id of ids)
-    if (p[id].primary) state[id] = Object.assign({}, state[id] || {}, p[id]);
-  // redraw after the POST settles: the retried answer is newer than what the page
-  // rendered at boot, and a dropdown that disagrees with the stored answer is how an
-  // annotator ends up "correcting" the wrong item
-  save(ids).then(() => { draw(); if ($("dlg").open) done(); });
+function doneCount() {
+  return ITEMS.filter((x) => (state[x.id] || {}).primary).length;
 }
 
 function esc(s) {
@@ -440,6 +404,7 @@ function applyLang() {
   $("q").placeholder = t("filter");
   $("dlg-title").textContent = t("dlgTitle");
   $("close").textContent = t("close");
+  $("copy").textContent = t("copy");
   $("jump").textContent = t("jump");
   $("pv-label").textContent = t("pv");
   $("lang-zh").classList.toggle("on", lang === "zh");
@@ -471,7 +436,7 @@ function draw() {
 function setPrimary(v) {
   const id = ITEMS[i].id;
   state[id] = Object.assign({}, state[id] || {}, { primary: v });
-  save([id]); draw();
+  save(); draw();
 }
 
 function toJSONL() {
@@ -530,14 +495,11 @@ function done() {
 }
 
 function fillUnknown() {
-  const touched = [];
   for (const it of ITEMS) {
-    if (!(state[it.id] || {}).primary) {
+    if (!(state[it.id] || {}).primary)
       state[it.id] = Object.assign({}, state[it.id] || {}, { primary: UNKNOWN });
-      touched.push(it.id);
-    }
   }
-  save(touched); draw(); done();
+  save(); draw(); done();
 }
 
 function download() {
@@ -548,7 +510,6 @@ function download() {
     $("dl").textContent = t("dlArmed") + (c.ratio * 100).toFixed(0) + "%)";
     return;
   }
-  if (MODE === "server") { window.location.href = EXPORT_URL; return; }
   const blob = new Blob([toJSONL()], { type: "application/x-ndjson" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -561,7 +522,7 @@ $("sel").addEventListener("change", (e) => setPrimary(e.target.value));
 $("note").addEventListener("change", (e) => {
   const id = ITEMS[i].id;
   state[id] = Object.assign({}, state[id] || {}, { note: e.target.value });
-  save([id]);
+  save();
 });
 $("who").addEventListener("change", () => { load(); draw(); });
 $("next").onclick = () => { if (i < ITEMS.length - 1) { i++; draw(); $("sel").focus(); } };
@@ -572,6 +533,19 @@ $("firstun").onclick = () => {
 };
 $("exp").onclick = done;
 $("dl").onclick = download;
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(toJSONL());
+    $("copy").textContent = t("copied");
+    setTimeout(() => { $("copy").textContent = t("copy"); }, 1500);
+  } catch (e) {
+    // clipboard API needs a secure context (https or localhost) — fall back to
+    // selecting the preview so the user can hit Ctrl-C themselves
+    const out = $("out");
+    out.focus(); out.select();
+    syncLabel(t("copyManual"), "warn");
+  }
+};
 $("fillun").onclick = fillUnknown;
 $("jump").onclick = () => { $("firstun").click(); $("dlg").close(); };
 $("close").onclick = () => $("dlg").close();
@@ -595,13 +569,14 @@ document.addEventListener("keydown", (e) => {
 });
 
 load(); applyLang();
-if (MODE === "server") {
+if (WHO) {
+  // identity comes from the link, so two annotators sharing one URL cannot
+  // silently overwrite each other's answers in the same browser profile
   $("who").value = WHO;
   $("who").readOnly = true;
-  $("who").title = MODE === "server" ? t("whoFixed") : "";
-  syncLabel(t("syncReady"), "");
-  flushPending();
+  $("who").title = t("whoFixed");
 }
+syncLabel(t("savedLocal") + " " + doneCount() + "/" + ITEMS.length, "ok");
 </script>
 </body>
 </html>
@@ -619,18 +594,17 @@ def read_items(path):
 
 
 def render(set_name_zh, items, codebook, out_path, prefix="ann", set_name_en="",
-           mode="static", who="", answers=None, post_url="", export_url="",
-           return_html=False):
+           who="", return_html=False):
     """Render one page and write it to `out_path`.
 
     `items` are {"id", "text"}; `codebook` cards carry the Chinese fields and, when
     `tools/translate_codebook.py` has run, the `*_en` twins.
 
-    mode="static" writes the standalone file (localStorage + Blob download).
-    mode="server" is what tools/annotate_server.py serves: answers arrive in
-    `answers` (already on disk), POSTs go to `post_url`, and export downloads
-    `export_url`. With return_html=True the string is returned instead of a size,
-    so the server can serve it without touching the filesystem.
+    The page is always client-side: answers go to localStorage and the export is a
+    Blob download. `who`, when set, is the annotator identity taken from the link —
+    it fixes the export filename and stops two people sharing one browser profile.
+    With return_html=True the string is returned instead of a size, so
+    tools/annotate_server.py can serve it without touching the filesystem.
     """
     subs = {
         "@@TITLE@@": "投诉标注 · " + set_name_zh,
@@ -639,11 +613,7 @@ def render(set_name_zh, items, codebook, out_path, prefix="ann", set_name_en="",
         "@@SET_ZH@@": json.dumps(set_name_zh, ensure_ascii=False),
         "@@SET_EN@@": json.dumps(set_name_en or set_name_zh, ensure_ascii=False),
         "@@PREFIX@@": prefix,
-        "@@MODE@@": mode,
         "@@WHO@@": json.dumps(who, ensure_ascii=False),
-        "@@ANSWERS@@": json.dumps(answers or {}, ensure_ascii=False),
-        "@@POST_URL@@": post_url,
-        "@@EXPORT_URL@@": export_url,
     }
     html = TEMPLATE
     for k, v in subs.items():

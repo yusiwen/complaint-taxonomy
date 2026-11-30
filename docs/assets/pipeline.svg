@@ -104,7 +104,7 @@
 <text class="mono id" x="48" y="632" font-size="12.5" letter-spacing="0.5">S5</text>
 <text class="name" x="102" y="633" font-size="15">annotate</text>
 <text class="mono tool" x="238" y="625" font-size="12.5">tools/annotate_server.py → tools/kappa.py</text>
-<text class="note" x="238" y="642" font-size="11.8">two humans, blind to each other, shared items</text>
+<text class="note" x="238" y="642" font-size="11.8">two humans, blind to each other; answers stay in the browser</text>
 <text class="note mono" x="652" y="625" font-size="12.0">→</text>
 <text class="mono out" x="670" y="625" font-size="12.0">annotations/ann_A.jsonl</text>
 <text class="mono out" x="670" y="642" font-size="12.0">annotations/ann_B.jsonl</text>

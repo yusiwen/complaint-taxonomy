@@ -826,8 +826,11 @@ uv run python tools/annotate_server.py --packet annotation --out annotations \
     --annotator A --annotator B --port 8787      # prints one URL per person
 ```
 
-It writes to disk on every pick — nothing waits for an export; the download is a copy of
-what is already in `annotations/`. To let people in from outside:
+**It stores nothing.** Answers live in each annotator's browser (localStorage); the
+server only serves the page and a presence list. Nothing about the answers exists on the
+host, so a public deployment holds no data and leaves nothing to clean up — the price is
+that annotators must export their JSONL and send it back, and a cleared browser cache
+means lost work. To let people in from outside:
 
 | Shape | Command | When |
 |---|---|---|
@@ -838,12 +841,11 @@ The loopback bind is enforced for the header mode: a header is only trustworthy 
 the proxy is the only thing that can set it. Terminate TLS and rate-limit at the proxy —
 this server speaks plain HTTP by design.
 
-Every pick is appended to `annotations/ann_<who>.jsonl` and fsynced before the response
-leaves, so the file on disk is always the truth; an answer whose POST failed is held in
-the browser and retried, and `/admin` shows progress counts but never label text (an
-admin who can read both answers can also reconcile them, which is the one thing the
-kappa cannot survive). `tools/kappa.py` reads the on-disk files directly — no export
-step in between.
+The export dialog refuses to hand over a file with blanks in it (a blank is written as
+`null` on both sides and the kappa would count it as agreement), offers "copy JSONL"
+for pasting into a chat, and `/admin` shows only who has opened their link — no progress,
+no labels, because the server has neither. Put the returned files in `annotations/` and
+`tools/kappa.py` reads them directly.
 
 **R4a — `tools/make_codebook.py` and `tools/kappa.py`.** The codebook generator emits
 the five fields the naming pass produced plus an explicit **precedence slot** per class,
