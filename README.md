@@ -826,6 +826,18 @@ uv run python tools/annotate_server.py --packet annotation --out annotations \
     --annotator A --annotator B --port 8787      # prints one URL per person
 ```
 
+It writes to disk on every pick — nothing waits for an export; the download is a copy of
+what is already in `annotations/`. To let people in from outside:
+
+| Shape | Command | When |
+|---|---|---|
+| token links | default (`--host 0.0.0.0`) | LAN, or inside WireGuard/Tailscale |
+| identity proxy | `--trust-remote-user --host 127.0.0.1` | public edge with Authelia/oauth2-proxy: the URL holds no secret and the annotator is whoever logged in (`Remote-User`) |
+
+The loopback bind is enforced for the header mode: a header is only trustworthy when
+the proxy is the only thing that can set it. Terminate TLS and rate-limit at the proxy —
+this server speaks plain HTTP by design.
+
 Every pick is appended to `annotations/ann_<who>.jsonl` and fsynced before the response
 leaves, so the file on disk is always the truth; an answer whose POST failed is held in
 the browser and retried, and `/admin` shows progress counts but never label text (an

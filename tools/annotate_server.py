@@ -28,6 +28,24 @@ there is no path to the corpus or the ground-truth labels through this port.
 
 Prints one URL per annotator plus an admin URL showing progress (counts only, never
 labels). Tokens are random per run; pass --token A=... to pin them.
+
+**Putting it on the internet.** Two shapes, and the second one is the right one:
+
+1. Token links over a LAN or WireGuard. Good enough inside a network you trust.
+   Tokens are 72 bits of randomness, so guessing is hopeless; but a token in a URL
+   travels in the browser's history and in any proxy access log.
+
+2. Behind an identity-aware proxy (Authelia, oauth2-proxy) with
+   `--trust-remote-user --host 127.0.0.1`. The edge authenticates the person and
+   passes their name in `Remote-User`; the URL carries no secret at all and the
+   annotator is whoever logged in. The loopback bind is enforced because that
+   header is only trustworthy when the proxy is the only thing that can set it —
+   on a public interface, anyone could claim to be someone else.
+
+What it does *not* do: TLS (terminate at the proxy), rate limiting (the proxy's job),
+and it holds no session state — there is nothing to log out of. Also note what the
+port serves: an unguessable token is not the same as permission to show customer
+dialogue text on the open internet; put a login in front of it.
 """
 from __future__ import annotations
 
@@ -135,26 +153,49 @@ class App:
         for spec in args.token or []:
             who, _, tok = spec.partition("=")
             pinned[who] = tok
+        self.trust = bool(args.trust_remote_user)
+        self.user_header = args.remote_user_header
         self.tokens = {}
-        for who in args.annotator:
-            self.tokens[pinned.get(who) or secrets.token_urlsafe(9)] = who
-        if len(set(self.tokens.values())) != len(self.tokens):
-            sys.exit("[fatal] two annotators resolved to the same token")
+        if not self.trust:
+            for who in args.annotator:
+                self.tokens[pinned.get(who) or secrets.token_urlsafe(9)] = who
+            if len(set(self.tokens.values())) != len(self.tokens):
+                sys.exit("[fatal] two annotators resolved to the same token")
         self.admin_token = args.admin_token or secrets.token_urlsafe(12)
+        self.admin_user = args.admin_user
+        self.annotators = list(args.annotator)
         self.stores = {who: Store(args.out, self.set["prefix"], who)
                        for who in args.annotator}
+
+    def resolve(self, handler):
+        """Who is this request from, or None to answer 404.
+
+        Header mode is for the reverse-proxy deployment: Authelia authenticates the
+        person and the edge passes their name in a header. It is only safe because
+        main() refuses to start it on a non-loopback address — otherwise anyone who
+        can reach the port could set that header themselves.
+        """
+        if self.trust:
+            user = (handler.headers.get(self.user_header) or "").strip()
+            return user if user in self.stores else None
+        token = handler.path.split("?")[0].strip("/").split("/")[0]
+        return self.tokens.get(token)
 
     def base(self, host):
         return f"http://{host}:{self.args.port}"
 
     def page(self, who):
-        token = [t for t, w in self.tokens.items() if w == who][0]
+        if self.trust:
+            post_url, export_url = "/answer", "/export"
+        else:
+            token = [t for t, w in self.tokens.items() if w == who][0]
+            post_url, export_url = f"/{token}/answer", f"/{token}/export"
         return ap_page.render(
             self.set["set_zh"], [{"id": o["id"], "text": o["text"]} for o in self.items],
             self.cards, None, prefix=self.set["prefix"],
             set_name_en=self.set["set_en"], mode="server", who=who,
             answers=self.stores[who].answers(),
-            post_url=f"/{token}/answer", export_url=f"/{token}/export",
+            post_url=post_url, export_url=export_url,
             return_html=True)
 
 
@@ -162,9 +203,17 @@ def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "annotate-server"
         protocol_version = "HTTP/1.1"
+        timeout = 30  # a stalled client must not hold a thread forever
 
         def log_message(self, format, *args):  # noqa: A002 - stdlib signature
-            sys.stderr.write(f"  {self.address_string()} {format % args}\n")
+            # The request line carries the annotator's token, so it must not reach a
+            # log: on a public edge those files are kept for weeks and read by more
+            # people than the two annotators.
+            line = format % args
+            for tok in app.tokens:
+                if tok in line:
+                    line = line.replace(tok, "<token>")
+            sys.stderr.write(f"  {self.address_string()} {line}\n")
 
         def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
             raw = body.encode("utf-8") if isinstance(body, str) else body
@@ -180,6 +229,28 @@ def make_handler(app):
         def _404(self):
             self._send(404, "<h1>404</h1><p>check the link you were given.</p>")
 
+        MAX_BODY = 1 << 20  # an answer POST is a few kB; 1 MB is already absurd
+
+        def _who_and_action(self):
+            """(annotator, "page"|"export"|"answer") or (who, None) for 404."""
+            path = self.path.split("?")[0]
+            parts = [x for x in path.strip("/").split("/") if x]
+            if app.trust:
+                who = app.resolve(self)
+                if not who:
+                    return None, None
+                if not parts:
+                    return who, "page"
+                return (who, parts[0]) if len(parts) == 1 else (None, None)
+            if not parts:
+                return None, None
+            who = app.tokens.get(parts[0])
+            if not who:
+                return None, None
+            if len(parts) == 1:
+                return who, "page"
+            return (who, parts[1]) if len(parts) == 2 else (None, None)
+
         def do_GET(self):  # noqa: N802 - stdlib naming
             path = self.path.split("?")[0].rstrip("/") or "/"
             if path == "/favicon.ico":
@@ -188,34 +259,32 @@ def make_handler(app):
             if path == "/admin":
                 self._admin()
                 return
-            parts = path.strip("/").split("/")
-            if len(parts) == 1:
-                who = app.tokens.get(parts[0])
-                if who:
-                    self._send(200, app.page(who))
-                    return
-            if len(parts) == 2 and parts[1] == "export":
-                who = app.tokens.get(parts[0])
-                if who:
-                    name = f'{app.set["prefix"]}_{who}.jsonl'
-                    self._send(200, app.stores[who].export(app.ids),
-                               "application/x-ndjson",
-                               {"Content-Disposition": f'attachment; filename="{name}"'})
-                    return
+            who, action = self._who_and_action()
+            if not who:
+                self._404()
+                return
+            if action == "page":
+                self._send(200, app.page(who))
+                return
+            if action == "export":
+                name = f'{app.set["prefix"]}_{who}.jsonl'
+                self._send(200, app.stores[who].export(app.ids),
+                           "application/x-ndjson",
+                           {"Content-Disposition": f'attachment; filename="{name}"'})
+                return
             self._404()
 
         def do_POST(self):  # noqa: N802
-            path = self.path.split("?")[0].rstrip("/")
-            parts = path.strip("/").split("/")
-            if len(parts) != 2 or parts[1] != "answer":
-                self._404()
-                return
-            who = app.tokens.get(parts[0])
-            if not who:
+            who, action = self._who_and_action()
+            if not who or action != "answer":
                 self._404()
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
+                if n > self.MAX_BODY:
+                    self._send(413, json.dumps({"error": "body too large"}),
+                               "application/json")
+                    return
                 body = json.loads(self.rfile.read(n) or b"{}")
                 entries = body.get("answers") or []
                 valid = [e for e in entries if e.get("id") in set(app.ids)]
@@ -235,11 +304,16 @@ def make_handler(app):
             for pair in q.split("&"):
                 if pair.startswith("token="):
                     tok = pair[6:]
-            if not secrets.compare_digest(tok, app.admin_token):
+            if app.trust:
+                user = (self.headers.get(app.user_header) or "").strip()
+                if not app.admin_user or not secrets.compare_digest(user, app.admin_user):
+                    self._404()
+                    return
+            elif not secrets.compare_digest(tok, app.admin_token):
                 self._404()
                 return
             rows = []
-            for who in sorted(app.tokens.values()):
+            for who in sorted(app.annotators):
                 c = app.stores[who].counts(app.ids)
                 pct = f"{100 * c['labelled'] / c['total']:.0f}%"
                 unk = f"{100 * c['unknown'] / c['labelled']:.0f}%" if c["labelled"] else "-"
@@ -290,9 +364,25 @@ def main():
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--host", default="0.0.0.0",
                     help="0.0.0.0 exposes it on the LAN; 127.0.0.1 keeps it local")
+    ap.add_argument("--trust-remote-user", action="store_true",
+                    help="take the annotator from a reverse-proxy header instead of a "
+                         "token (Authelia/oauth2-proxy). Refused unless --host is loopback")
+    ap.add_argument("--remote-user-header", default="Remote-User",
+                    help="header the proxy sets to the authenticated user")
+    ap.add_argument("--admin-user", default="",
+                    help="with --trust-remote-user: which SSO user may open /admin")
     args = ap.parse_args()
     if not args.annotator:
         sys.exit("[fatal] pass at least one --annotator (e.g. --annotator A --annotator B)")
+    if args.trust_remote_user and args.host not in ("127.0.0.1", "localhost"):
+        # Fail closed: a header is only trustworthy if the network guarantees who set
+        # it. Bound to loopback, the only writer is the proxy in front of us.
+        sys.exit(f"[fatal] --trust-remote-user requires --host 127.0.0.1 "
+                 f"(got {args.host!r}); otherwise anyone who reaches the port can "
+                 f"choose their own identity")
+    if args.trust_remote_user and (args.admin_user and
+                                   args.admin_user not in args.annotator):
+        sys.exit("[fatal] --admin-user must also be one of --annotator")
 
     app = App(args)
     httpd = ThreadingHTTPServer((args.host, args.port), make_handler(app))
@@ -302,11 +392,18 @@ def main():
     print(f"answers -> {os.path.abspath(args.out)}/"
           f"{app.set['prefix']}_<annotator>.jsonl")
     print()
-    for tok, who in sorted(app.tokens.items(), key=lambda kv: kv[1]):
-        print(f"  annotator {who}:  {app.base(host)}/{tok}/")
-    print(f"  admin (counts only): {app.base(host)}/admin?token={app.admin_token}")
+    if app.trust:
+        print(f"  identity from header {app.user_header!r} (proxy mode)")
+        for who in app.annotators:
+            print(f"  annotator {who}:  {host}:{args.port}/  (as {who} through the proxy)")
+        if app.admin_user:
+            print(f"  admin (counts only): {host}:{args.port}/admin  (as {app.admin_user})")
+    else:
+        for tok, who in sorted(app.tokens.items(), key=lambda kv: kv[1]):
+            print(f"  annotator {who}:  {app.base(host)}/{tok}/")
+        print(f"  admin (counts only): {app.base(host)}/admin?token={app.admin_token}")
     print("\n  one link per person; the page only ever holds that person's answers.")
-    print("  Ctrl-C to stop — answers already on disk stay there.\n")
+    print("  answers are written to disk on every pick; Ctrl-C keeps them.\n")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
