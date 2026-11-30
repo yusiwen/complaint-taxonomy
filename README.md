@@ -841,6 +841,10 @@ The loopback bind is enforced for the header mode: a header is only trustworthy 
 the proxy is the only thing that can set it. Terminate TLS and rate-limit at the proxy —
 this server speaks plain HTTP by design.
 
+Annotator tokens are persisted to `annotation/tokens.json` (0600, gitignored) on first
+run and reused afterwards, so a restart does not 404 the links people are already using;
+`--tokens-file ""` restores the old behaviour of new tokens each start.
+
 A shared password goes in front of every route with HTTP Basic, which needs no session
 and no state:
 

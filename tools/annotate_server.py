@@ -43,7 +43,11 @@ at the proxy.
     uv run python tools/annotate_server.py --packet annotation \\
         --annotator A --annotator B --port 8787
 
-Prints one URL per annotator. Tokens are random per run; pass --token A=... to pin them.
+Prints one URL per annotator. **Tokens are kept in a file** (`--tokens-file`, default
+`annotation/tokens.json`): generated on first run, reused afterwards, so restarting does
+not break links that have already been handed out. `--token A=...` overrides, and
+`--tokens-file ""` goes back to fresh random tokens every start. Keep that file out of
+version control — a token is a URL, and a URL in a public repo is a published URL.
 """
 from __future__ import annotations
 
@@ -60,6 +64,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import annotation_page as ap_page  # noqa: E402
+
+
+def load_token_file(path):
+    """{"tokens": {annotator: token}, "admin": token} or {} when absent."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_token_file(path, tokens, admin):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"tokens": tokens, "admin": admin}, f, indent=2)
+    os.chmod(tmp, 0o600)  # links that outlive a restart are worth protecting
+    os.replace(tmp, path)
 
 
 class Presence:
@@ -105,17 +128,35 @@ class App:
         self.annotators = list(args.annotator)
         self.presence = Presence()
 
-        pinned = {}
-        for spec in args.token or []:
+        self.token_file = args.tokens_file
+        stored = load_token_file(self.token_file) if self.token_file else {}
+        pinned = dict(stored.get("tokens") or {})
+        for spec in args.token or []:          # an explicit flag always wins
             who, _, tok = spec.partition("=")
             pinned[who] = tok
         self.tokens = {}
+        self.tokens_from_file = bool(stored) and not args.token
         if not self.trust:
+            changed = False
             for who in self.annotators:
-                self.tokens[pinned.get(who) or secrets.token_urlsafe(9)] = who
+                tok = pinned.get(who)
+                if not tok:
+                    tok = secrets.token_urlsafe(9)
+                    changed = True
+                self.tokens[tok] = who
             if len(set(self.tokens.values())) != len(self.tokens):
                 sys.exit("[fatal] two annotators resolved to the same token")
-        self.admin_token = args.admin_token or secrets.token_urlsafe(12)
+            self.admin_token = args.admin_token or stored.get("admin") or \
+                secrets.token_urlsafe(12)
+            # Persist so a restart hands out the same links: colleagues already have
+            # them, and a new token would 404 every open tab.
+            if self.token_file and (changed or not stored or not stored.get("admin")):
+                write_token_file(self.token_file,
+                                 {w: t for t, w in self.tokens.items()},
+                                 self.admin_token)
+        else:
+            self.admin_token = args.admin_token or stored.get("admin") or \
+                secrets.token_urlsafe(12)
         self.password = args.password or ""
 
     def resolve(self, handler):
@@ -308,7 +349,11 @@ def main():
     ap.add_argument("--annotator", action="append", default=[],
                     help="annotator name; repeat for each person (e.g. --annotator A)")
     ap.add_argument("--token", action="append", default=[],
-                    help="pin a token: --token A=secret (else one is generated)")
+                    help="pin a token: --token A=secret (overrides the token file)")
+    ap.add_argument("--tokens-file", default="annotation/tokens.json",
+                    help="json file holding the annotator tokens and the admin token, "
+                         "so a restart keeps the same links; created on first run. "
+                         "Empty string disables it (tokens then change every start)")
     ap.add_argument("--admin-token", default="", help="token for /admin?token=...")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--host", default="0.0.0.0",
@@ -377,6 +422,11 @@ def main():
             print(f"  annotator {who}:  http://{host}:{args.port}/{tok}/")
         print(f"  presence (no answers): "
               f"http://{host}:{args.port}/admin?token={app.admin_token}")
+        if app.token_file and app.tokens_from_file:
+            print(f"  links are stable: reused from {app.token_file}, so a restart "
+                  f"keeps these URLs")
+        elif app.token_file:
+            print(f"  links saved to {app.token_file}; a restart reuses them")
     print("\n  one link per person. When they finish they export a JSONL and send it")
     print("  back: put it in annotations/ and run tools/kappa.py. Ctrl-C to stop.\n")
     try:
