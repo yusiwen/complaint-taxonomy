@@ -197,12 +197,14 @@ def make_handler(app):
                     line = line.replace(tok, "<token>")
             sys.stderr.write(f"  {self.address_string()} {line}\n")
 
-        def _send(self, code, body, ctype="text/html; charset=utf-8"):
+        def _send(self, code, body, ctype="text/html; charset=utf-8", close=False):
             raw = body.encode("utf-8") if isinstance(body, str) else body
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            if close:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -229,6 +231,11 @@ def make_handler(app):
             return secrets.compare_digest(given, app.password)
 
         def _unauthorised(self):
+            # A wrong guess costs half a second; a browser arriving without credentials
+            # gets its challenge immediately. Without this, 3 guesses took 11 ms total,
+            # so a human-chosen password is guessable at thousands of tries a second.
+            if self.headers.get("Authorization"):
+                time.sleep(0.5)
             body = ("<h1>401</h1><p>this annotation server needs the password you were "
                     "given.</p>")
             raw = body.encode("utf-8")
@@ -275,9 +282,13 @@ def make_handler(app):
                 return
             # Nothing to receive: answers never leave the browser. Answering 405
             # explicitly tells a stale cached page what happened instead of hanging.
+            # The body is never read, so the connection must be closed: otherwise the
+            # next request line is parsed from the leftover body (measured: the server
+            # answered "501 Unsupported method ('junkjunkjunkGET')").
+            self.close_connection = True
             self._send(405, json.dumps(
                 {"error": "this server stores nothing; export from the page instead"}),
-                "application/json")
+                "application/json", close=True)
 
         def _admin(self):
             q = self.path.split("?")[1] if "?" in self.path else ""
