@@ -27,7 +27,9 @@ proxy is the only thing that can set it.
 
 **A shared password.** `--password` (or the `ANNOTATE_PASSWORD` env var, which does not
 show up in `ps`) puts HTTP Basic in front of every route: without it the server answers
-401 and never renders the page. Basic, not a login form, because it needs no session, no
+401 and never renders the page. **If you set no password, one is generated and printed at
+startup** — the default must never be an open port. `--no-password` is the only way to
+turn the gate off, and it is loud about it. Basic, not a login form, because it needs no session, no
 cookie and no server-side state — which is the whole design. It is a gate, not a user
 system: both annotators type the same password, and who they are still comes from the
 link they were given. Send it over TLS only; Basic puts the password in a header, base64
@@ -275,6 +277,17 @@ def make_handler(app):
     return Handler
 
 
+def gen_password(groups=4, size=4):
+    """A password that survives being read aloud over a phone.
+
+    Excludes 0/O and 1/l/I because the value is going to be typed by hand from a chat
+    message, and a mistyped character here looks like "the password is wrong".
+    """
+    alphabet = "abcdefghjkmnpqrstuvwxyzACDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "-".join("".join(secrets.choice(alphabet) for _ in range(size))
+                    for _ in range(groups))
+
+
 def lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -310,8 +323,16 @@ def main():
     ap.add_argument("--password", default=os.environ.get("ANNOTATE_PASSWORD", ""),
                     help="shared password required for every route (HTTP Basic). "
                          "Prefer the ANNOTATE_PASSWORD env var: a value passed here is "
-                         "visible in `ps` to anyone on the host")
+                         "visible in `ps` to anyone on the host. If empty, a random one "
+                         "is generated and printed")
+    ap.add_argument("--no-password", action="store_true",
+                    help="serve without a password: anyone holding a link can read the "
+                         "page. Only for a port nothing else can reach")
     args = ap.parse_args()
+    generated = ""
+    if not args.password and not args.no_password:
+        generated = gen_password()
+        args.password = generated
     if args.password and len(args.password) < 8:
         sys.exit("[fatal] --password must be at least 8 characters; this gate is "
                  "exposed to whatever can reach the port")
@@ -333,13 +354,17 @@ def main():
     print(f"serving set {args.set!r}: {len(app.items)} items, "
           f"{len(app.cards)} classes")
     print("this process stores nothing: answers stay in each annotator's browser")
-    if app.password:
+    if generated:
+        print(f"password: {generated}")
+        print("  (generated for this run — send it with the links. Restarting makes a")
+        print("   new one, so set ANNOTATE_PASSWORD to keep it fixed.)")
+    elif app.password:
         print("password: required (HTTP Basic, every route)")
         if "--password" in sys.argv:
             print("  [warn] passed on the command line, so it is visible in `ps`; "
                   "use ANNOTATE_PASSWORD instead")
     else:
-        print("password: none — anyone with a link can open the page")
+        print("password: NONE — anyone who reaches this port can read the page")
     print()
     if app.trust:
         print(f"  identity from header {app.user_header!r} (proxy mode)")

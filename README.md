@@ -849,7 +849,9 @@ ANNOTATE_PASSWORD='...' uv run python tools/annotate_server.py --packet annotati
     --annotator A --annotator B
 ```
 
-Without it the server answers `401` and never renders the page. Prefer the env var over
+Without it the server answers `401` and never renders the page. **Set nothing and one is
+generated and printed at startup** — the default is never an open port; `--no-password`
+is the only way to turn the gate off and it says so loudly. Prefer the env var over
 `--password`: an argument is visible to anyone who can run `ps` on the host. Basic sends
 the password base64-encoded, so this is a gate for traffic that is already under TLS, not
 a substitute for it.

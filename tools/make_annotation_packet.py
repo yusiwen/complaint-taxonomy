@@ -255,6 +255,10 @@ uv run python tools/annotate_server.py --packet annotation \
     --annotator A --annotator B --port 8787
 ```
 
+启动时会打印一个随机密码（没设 `ANNOTATE_PASSWORD` 时自动生成），**连同链接一起发给
+标注员**：浏览器第一次打开会弹登录框，用户名随便填，密码填这个。重启会换新密码，
+想跨重启保持就用 `ANNOTATE_PASSWORD`。
+
 打印两条链接，各给一个人。**服务器不保存任何答案**：数据写在各自的浏览器里，右上角
 显示 `已保存在本机 n/150`。标完点「导出 JSONL」下载（或「复制 JSONL」直接粘到聊天窗口），
 把文件发回给组织者。
