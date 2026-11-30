@@ -65,6 +65,7 @@ TEMPLATE = """<!DOCTYPE html>
   button { cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .45; cursor: default; }
+  button.blocked { opacity: .45; cursor: not-allowed; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .chip { font-size: 12px; color: var(--muted); border: 1px solid var(--line);
           border-radius: 999px; padding: 2px 8px; }
@@ -94,7 +95,9 @@ TEMPLATE = """<!DOCTYPE html>
   .sum b { display: block; font-size: 20px; }
   .sum span { font-size: 12px; color: var(--muted); }
   .warnbox p { margin: 8px 0; font-size: 13px; padding: 8px 10px; border-radius: 8px; }
-  .warnbox .bad { background: rgba(255,80,80,.12); border: 1px solid #a33; color: #ffb3b3; }
+  .warnbox .bad { background: rgba(255,80,80,.12); border: 1px solid #a33; color: #ffb3b3;
+                  transition: box-shadow .15s; }
+  .warnbox .bad.flash { box-shadow: 0 0 0 3px rgba(255,107,107,.55); }
   .warnbox .soft { background: rgba(210,153,34,.12); border: 1px solid var(--warn);
                    color: #f0d090; }
   .warnbox .ok { background: rgba(63,185,80,.12); border: 1px solid var(--ok);
@@ -209,6 +212,8 @@ const I18N = {
     unknownRatio: "UNKNOWN 占比",
     dlOk: "确认下载",
     dlBlocked: "先标完再导出",
+    mustFinish: "还有 N 条没标。标完才能导出或复制——留着空白导出去，"
+              + "两边都会记成 null，kappa 会把它当成“一致”而虚高。",
     dlHigh: "确认下载（UNKNOWN 偏高）",
     dlArmed: "再点一次确认（UNKNOWN ",
     fillun: "把剩下 N 条标为 UNKNOWN",
@@ -260,6 +265,9 @@ const I18N = {
     unknownRatio: "UNKNOWN",
     dlOk: "Confirm download",
     dlBlocked: "Label everything first",
+    mustFinish: "N items are still unlabelled. Finish them before exporting or "
+              + "copying — a blank is written as null on both sides and the kappa "
+              + "would count it as agreement.",
     dlHigh: "Confirm download (UNKNOWN high)",
     dlArmed: "Click again to confirm (UNKNOWN ",
     fillun: "Mark the remaining N as UNKNOWN",
@@ -462,6 +470,31 @@ function precheck() {
 
 let armed = false;
 
+// Both exits — the download and the clipboard — go through the same test. Copying a
+// half-finished sheet is the same mistake as exporting one: the blanks are null on both
+// sides and the kappa treats them as agreement.
+function gateClosed() {
+  return precheck().unlabelled > 0;
+}
+
+function setGate(btn, blocked) {
+  btn.classList.toggle("blocked", blocked);
+  btn.setAttribute("aria-disabled", blocked ? "true" : "false");
+  btn.title = blocked ? withNum("mustFinish", precheck().unlabelled) : "";
+}
+
+function refuse() {
+  // The dialog already explains what is missing, so a click on a blocked button
+  // should point at that sentence rather than repeat it in different words — two
+  // paragraphs saying the same thing read like two different problems.
+  const w = $("warn");
+  const p = w.querySelector("p[data-gate]");
+  w.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (!p) return;
+  p.classList.add("flash");
+  setTimeout(() => p.classList.remove("flash"), 1400);
+}
+
 function done() {
   const c = precheck();
   armed = false;
@@ -477,7 +510,8 @@ function done() {
 
   const w = [];
   if (c.unlabelled > 0)
-    w.push('<p class="bad">' + withNum("warnUnlabelled", c.unlabelled) + "</p>");
+    w.push('<p class="bad" data-gate="1">' + withNum("warnUnlabelled", c.unlabelled)
+           + "</p>");
   if (c.ratio > 0.3)
     w.push('<p class="soft">' + withPct("warnUnknown", pct) + "</p>");
   if (!w.length)
@@ -485,8 +519,10 @@ function done() {
   if (lang === "en") w.push('<p class="soft">' + t("canon") + "</p>");
   $("warn").innerHTML = w.join("");
 
-  $("dl").disabled = c.unlabelled > 0;
-  $("dl").textContent = c.unlabelled > 0 ? t("dlBlocked")
+  const blocked = c.unlabelled > 0;
+  setGate($("dl"), blocked);
+  setGate($("copy"), blocked);
+  $("dl").textContent = blocked ? t("dlBlocked")
     : (c.ratio > 0.3 ? t("dlHigh") : t("dlOk"));
   $("fillun").style.display = c.unlabelled > 0 ? "" : "none";
   $("fillun").textContent = withNum("fillun", c.unlabelled);
@@ -504,7 +540,7 @@ function fillUnknown() {
 
 function download() {
   const c = precheck();
-  if (c.unlabelled > 0) return;
+  if (c.unlabelled > 0) { refuse(); return; }
   if (c.ratio > 0.3 && !armed) {
     armed = true;
     $("dl").textContent = t("dlArmed") + (c.ratio * 100).toFixed(0) + "%)";
@@ -534,6 +570,8 @@ $("firstun").onclick = () => {
 $("exp").onclick = done;
 $("dl").onclick = download;
 $("copy").onclick = async () => {
+  const c = precheck();
+  if (c.unlabelled > 0) { refuse(); return; }
   try {
     await navigator.clipboard.writeText(toJSONL());
     $("copy").textContent = t("copied");
