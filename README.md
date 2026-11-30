@@ -826,7 +826,20 @@ uv run python tools/annotate_server.py --packet annotation --out annotations \
     --annotator A --annotator B --port 8787      # prints one URL per person
 ```
 
-**It stores nothing.** Answers live in each annotator's browser (localStorage); the
+If a link is not an option, hand out a file instead — one self-contained page per person,
+no server, no second download:
+
+```bash
+uv run python tools/make_annotation_files.py --packet annotation \
+    --annotator A --annotator B        # -> annotation/share/annotate_main_{A,B}.html
+```
+
+Each file carries its identity (`who="A"`), so the export is named `ann_A.jsonl` and two
+people on one browser profile keep separate progress. The writer refuses to emit a file
+that would load anything external, so "all-in-one" is checked, not assumed. There is no
+password in this shape: the protection is whoever you send it to.
+
+**It stores nothing on the server.** Answers live in each annotator's browser (localStorage); the
 server only serves the page and a presence list. Nothing about the answers exists on the
 host, so a public deployment holds no data and leaves nothing to clean up — the price is
 that annotators must export their JSONL and send it back, and a cleared browser cache

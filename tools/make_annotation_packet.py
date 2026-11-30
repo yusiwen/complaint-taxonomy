@@ -273,8 +273,19 @@ uv run python tools/annotate_server.py --packet annotation \
 公网部署时在反代上做 TLS + 登录墙；若反代能注入身份头（Authelia / oauth2-proxy），
 用 `--trust-remote-user --host 127.0.0.1`，URL 里就不含任何密钥。
 
-静态 HTML（`annotate_pilot.html` / `annotate_main.html`）同样可用，区别只是它需要
-双击打开、不能共享链接。
+**或者直接发文件**（没有网络、或不想让同事装任何东西时）：
+
+```bash
+uv run python tools/make_annotation_files.py --packet annotation \
+    --annotator A --annotator B
+```
+
+生成 `annotation/share/annotate_main_A.html` 和 `_B.html`，每人一个、双击即用。身份已写死
+在文件里（导出名 `ann_A.jsonl` / `ann_B.jsonl`），两人共用一个浏览器也不会串进度。生成前
+会检查文件里没有任何外部引用——"all-in-one" 是验过的，不是假设的。这个形态没有密码：
+发到谁手里就是谁。
+
+`annotate_pilot.html` / `annotate_main.html` 是同一份页面的通用版本（身份需手填）。
 
 ## 生成物 vs 人工成果（落盘约定）
 
