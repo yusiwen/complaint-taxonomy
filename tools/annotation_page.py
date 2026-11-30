@@ -303,7 +303,7 @@ const t = (k) => (I18N[lang][k] !== undefined ? I18N[lang][k] : k);
 const withNum = (k, n) => t(k).replace("N", n);
 const withPct = (k, p) => t(k).replace("X", p);
 
-function who() { return (($("who").value || "anon").trim() || "anon"); }
+function who() { return (($("who").value || WHO || "anon").trim() || "anon"); }
 function key() { return "complaint-taxonomy:" + SET_ZH + ":" + who(); }
 
 function load() {
@@ -326,7 +326,12 @@ function syncLabel(txt, cls) {
 // with blanks in it.
 function save() {
   try {
-    localStorage.setItem(key(), JSON.stringify(state));
+    // merge onto what is already stored instead of replacing it: state is the source
+    // of truth only if load() ran against the right key, and a whole session of
+    // labels should not depend on that being true
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem(key()) || "{}"); } catch (e) { stored = {}; }
+    localStorage.setItem(key(), JSON.stringify(Object.assign(stored, state)));
     syncLabel(t("savedLocal") + " " + doneCount() + "/" + ITEMS.length, "ok");
   } catch (e) {
     syncLabel(t("storageFull"), "warn");
@@ -606,7 +611,9 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowLeft" && e.altKey) { $("prev").click(); e.preventDefault(); }
 });
 
-load(); applyLang();
+// Identity first, then load: the storage key is derived from it. Injecting WHO after
+// load() made the page read the "anon" bucket, and the first save then wrote an empty
+// state back over the real one — progress lost on every reload.
 if (WHO) {
   // identity comes from the link, so two annotators sharing one URL cannot
   // silently overwrite each other's answers in the same browser profile
@@ -614,6 +621,7 @@ if (WHO) {
   $("who").readOnly = true;
   $("who").title = t("whoFixed");
 }
+load(); applyLang();
 syncLabel(t("savedLocal") + " " + doneCount() + "/" + ITEMS.length, "ok");
 </script>
 </body>
