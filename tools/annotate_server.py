@@ -25,6 +25,14 @@ Behind an identity-aware proxy (Authelia, oauth2-proxy) use `--trust-remote-user
 in. The loopback bind is enforced because a request header is only trustworthy when the
 proxy is the only thing that can set it.
 
+**A shared password.** `--password` (or the `ANNOTATE_PASSWORD` env var, which does not
+show up in `ps`) puts HTTP Basic in front of every route: without it the server answers
+401 and never renders the page. Basic, not a login form, because it needs no session, no
+cookie and no server-side state — which is the whole design. It is a gate, not a user
+system: both annotators type the same password, and who they are still comes from the
+link they were given. Send it over TLS only; Basic puts the password in a header, base64
+is not encryption.
+
 No third-party dependency: stdlib http.server only. It serves nothing but the routes
 below — no static file handler, no directory listing — so there is no path to the corpus
 or the ground-truth labels through this port. TLS is not implemented here; terminate it
@@ -38,6 +46,7 @@ Prints one URL per annotator. Tokens are random per run; pass --token A=... to p
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import secrets
@@ -105,6 +114,7 @@ class App:
             if len(set(self.tokens.values())) != len(self.tokens):
                 sys.exit("[fatal] two annotators resolved to the same token")
         self.admin_token = args.admin_token or secrets.token_urlsafe(12)
+        self.password = args.password or ""
 
     def resolve(self, handler):
         """Who is this request from, or None to answer 404.
@@ -156,7 +166,42 @@ def make_handler(app):
         def _404(self):
             self._send(404, "<h1>404</h1><p>check the link you were given.</p>")
 
+        def _authorised(self):
+            """HTTP Basic against one static password.
+
+            The username is ignored: the password is the gate, and who the request
+            belongs to is decided by the link, not by the credential. Returning False
+            sends 401 with a challenge, which makes a browser prompt for it.
+            """
+            if not app.password:
+                return True
+            header = self.headers.get("Authorization") or ""
+            if not header.lower().startswith("basic "):
+                return False
+            try:
+                raw = base64.b64decode(header.split(None, 1)[1], validate=True)
+                _, _, given = raw.decode("utf-8").partition(":")
+            except Exception:  # noqa: BLE001 - malformed header is just "wrong"
+                return False
+            return secrets.compare_digest(given, app.password)
+
+        def _unauthorised(self):
+            body = ("<h1>401</h1><p>this annotation server needs the password you were "
+                    "given.</p>")
+            raw = body.encode("utf-8")
+            self.send_response(401)
+            self.send_header("WWW-Authenticate",
+                             'Basic realm="annotation", charset="UTF-8"')
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
         def do_GET(self):  # noqa: N802 - stdlib naming
+            if not self._authorised():
+                self._unauthorised()
+                return
             path = self.path.split("?")[0].rstrip("/") or "/"
             if path == "/favicon.ico":
                 self._send(204, b"")
@@ -182,6 +227,9 @@ def make_handler(app):
                 self._404()
 
         def do_POST(self):  # noqa: N802
+            if not self._authorised():
+                self._unauthorised()
+                return
             # Nothing to receive: answers never leave the browser. Answering 405
             # explicitly tells a stale cached page what happened instead of hanging.
             self._send(405, json.dumps(
@@ -259,7 +307,14 @@ def main():
                     help="header the proxy sets to the authenticated user")
     ap.add_argument("--admin-user", default="",
                     help="with --trust-remote-user: which SSO user may open /admin")
+    ap.add_argument("--password", default=os.environ.get("ANNOTATE_PASSWORD", ""),
+                    help="shared password required for every route (HTTP Basic). "
+                         "Prefer the ANNOTATE_PASSWORD env var: a value passed here is "
+                         "visible in `ps` to anyone on the host")
     args = ap.parse_args()
+    if args.password and len(args.password) < 8:
+        sys.exit("[fatal] --password must be at least 8 characters; this gate is "
+                 "exposed to whatever can reach the port")
     if not args.annotator:
         sys.exit("[fatal] pass at least one --annotator (e.g. --annotator A --annotator B)")
     if args.trust_remote_user and args.host not in ("127.0.0.1", "localhost"):
@@ -278,6 +333,13 @@ def main():
     print(f"serving set {args.set!r}: {len(app.items)} items, "
           f"{len(app.cards)} classes")
     print("this process stores nothing: answers stay in each annotator's browser")
+    if app.password:
+        print("password: required (HTTP Basic, every route)")
+        if "--password" in sys.argv:
+            print("  [warn] passed on the command line, so it is visible in `ps`; "
+                  "use ANNOTATE_PASSWORD instead")
+    else:
+        print("password: none — anyone with a link can open the page")
     print()
     if app.trust:
         print(f"  identity from header {app.user_header!r} (proxy mode)")
